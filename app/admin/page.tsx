@@ -1,367 +1,369 @@
 "use client";
 
-import type { ReactNode } from "react";
-import { useEffect, useState } from "react";
-import Navbar from "@/components/Navbar";
-import { supabase } from "@/lib/supabase";
-import { Save, ImageIcon, FileDown, Sparkles, ArrowUpRight, LockKeyhole, RotateCcw } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { ArrowUpRight, LogOut, Upload } from "lucide-react";
+import type { Session } from "@supabase/supabase-js";
+import { defaultProfile, type Assignment, type PortfolioDocument, webUrl, weekLabel, weeks } from "@/lib/portfolio";
+import { documentBucket, supabase } from "@/lib/supabase";
 
-type ProfileForm = {
-  id: string;
-  full_name: string;
-  student_id: string;
-  class_name: string;
-  course_name: string;
-  intro_text: string;
-  avatar_url: string;
-  background_url: string;
+const imageTypes: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/avif": "avif",
 };
 
-type AssignmentForm = {
-  week_number: number;
-  title: string;
-  description: string;
-  pdf_url: string;
-};
-
-const emptyProfile: ProfileForm = {
-  id: "main",
-  full_name: "Hoàng Bình Minh",
-  student_id: "25024004",
-  class_name: "UET.A20",
-  course_name: "Nhập môn Công nghệ số và Trí tuệ nhân tạo",
-  intro_text: "",
-  avatar_url: "",
-  background_url: "",
-};
-
-const emptyAssignments = Array.from({ length: 7 }, (_, index) => ({
-  week_number: index + 1,
-  title: `Bài tập tuần ${index + 1}`,
+const initialAssignments: Assignment[] = weeks.map((week) => ({
+  week_number: week,
+  title: week === 7 ? "Báo cáo thu hoạch" : `Bài tập tuần ${week}`,
   description: "",
-  pdf_url: "",
+  pdf_url: null,
 }));
 
-const ACCESS_CODE = "@portfolio-uet";
+const profileFields = [
+  ["full_name", "Họ và tên"],
+  ["student_id", "Mã sinh viên"],
+  ["class_name", "Lớp"],
+  ["course_name", "Học phần"],
+] as const;
 
-async function uploadAsset(file: File, filePath: string) {
-  const { error: uploadError } = await supabase.storage.from("portfolio-assets").upload(filePath, file, {
-    upsert: true,
-    contentType: file.type,
-  });
-
-  if (uploadError) throw uploadError;
-
-  const { data } = supabase.storage.from("portfolio-assets").getPublicUrl(filePath);
-  return data.publicUrl;
+function errorMessage(error: unknown) {
+  return error && typeof error === "object" && "message" in error
+    ? String(error.message)
+    : "Vui lòng thử lại.";
 }
 
 export default function AdminPage() {
-  const [profile, setProfile] = useState<ProfileForm>(emptyProfile);
-  const [assignments, setAssignments] = useState<AssignmentForm[]>(emptyAssignments);
-  const [avatarFile, setAvatarFile] = useState<File | null>(null);
-  const [backgroundFile, setBackgroundFile] = useState<File | null>(null);
-  const [assignmentFiles, setAssignmentFiles] = useState<Record<number, File | null>>({});
+  const [session, setSession] = useState<Session | null>();
+  const [authorized, setAuthorized] = useState(false);
+  const [authStatus, setAuthStatus] = useState("");
+  const [createAccount, setCreateAccount] = useState(false);
+  const [profile, setProfile] = useState(defaultProfile);
+  const [savedProfile, setSavedProfile] = useState(defaultProfile);
+  const [assignments, setAssignments] = useState(initialAssignments);
+  const [documents, setDocuments] = useState<PortfolioDocument[]>([]);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState("Đang tải dữ liệu từ Supabase...");
-  const [accessCode, setAccessCode] = useState("");
-  const [unlocked, setUnlocked] = useState(false);
-  const [authError, setAuthError] = useState("");
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [busy, setBusy] = useState("");
+  const [profileStatus, setProfileStatus] = useState("");
+  const [assignmentStatus, setAssignmentStatus] = useState("");
+  const [documentStatus, setDocumentStatus] = useState({ message: "", id: "" });
 
   useEffect(() => {
-    if (!unlocked) return;
+    if (!supabase) return;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, current) => {
+      if (event === "TOKEN_REFRESHED") return;
+      setSession((previous) => previous?.user.id === current?.user.id && previous !== undefined ? previous : current);
+    });
+    return () => subscription.unsubscribe();
+  }, []);
 
-    let isMounted = true;
-    async function loadData() {
-      const [{ data: profileData, error: profileError }, { data: assignmentData, error: assignmentError }] =
-        await Promise.all([
-          supabase.from("profiles").select("*").eq("id", "main").maybeSingle(),
-          supabase.from("assignments").select("*").order("week_number", { ascending: true }),
-        ]);
+  useEffect(() => {
+    const client = supabase;
+    if (!client || !session) return;
+    let alive = true;
 
-      if (!isMounted) return;
-
-      if (profileError) {
-        setMessage(`Không tải được hồ sơ: ${profileError.message}`);
-      } else if (profileData) {
-        setProfile({
-          id: profileData.id,
-          full_name: profileData.full_name ?? "",
-          student_id: profileData.student_id ?? "",
-          class_name: profileData.class_name ?? "",
-          course_name: profileData.course_name ?? "",
-          intro_text: profileData.intro_text ?? "",
-          avatar_url: profileData.avatar_url ?? "",
-          background_url: profileData.background_url ?? "",
-        });
-        setMessage("Dữ liệu hồ sơ đã sẵn sàng.");
+    async function loadAdmin() {
+      if (!client) return;
+      const permission = await client.rpc("can_manage_portfolio");
+      if (!alive) return;
+      if (!permission.data || permission.error) {
+        setAuthorized(false);
+        setAuthStatus(permission.error ? "Không kiểm tra được quyền quản trị." : "Tài khoản này chưa có quyền quản trị.");
+        return;
       }
-
-      if (!assignmentError && assignmentData?.length) {
-        setAssignments(
-          emptyAssignments.map((fallback) => {
-            const current = assignmentData.find((item) => item.week_number === fallback.week_number);
-            return current ? {
-              week_number: current.week_number,
-              title: current.title ?? "",
-              description: current.description ?? "",
-              pdf_url: current.pdf_url ?? "",
-            } : fallback;
-          }),
-        );
+      setAuthorized(true);
+      const [profileResult, assignmentResult, documentResult] = await Promise.all([
+        client.from("profiles").select("*").eq("id", "main").maybeSingle(),
+        client.from("assignments").select("week_number,title,description,pdf_url").order("week_number"),
+        client.from("portfolio_documents").select("id,title,description,week_number,storage_path,published").order("created_at", { ascending: false }),
+      ]);
+      if (!alive) return;
+      if (profileResult.error || assignmentResult.error || documentResult.error) {
+        setLoadFailed(true);
+      } else {
+        const currentProfile = profileResult.data ?? defaultProfile;
+        setProfile(currentProfile);
+        setSavedProfile(currentProfile);
+        setAssignments(initialAssignments.map((item) =>
+          assignmentResult.data.find((saved) => saved.week_number === item.week_number) ?? item));
+        setDocuments(documentResult.data);
       }
       setLoading(false);
     }
 
-    loadData();
-    return () => { isMounted = false; };
-  }, [unlocked]);
+    void loadAdmin();
+    return () => { alive = false; };
+  }, [session]);
 
-  function handleUnlock(event: React.FormEvent<HTMLFormElement>) {
+  async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (accessCode.trim() === ACCESS_CODE) {
-      setAuthError("");
-      setUnlocked(true);
-      setMessage("Đang xác thực quyền truy cập...");
-      setLoading(true);
+    if (!supabase) return;
+    const form = new FormData(event.currentTarget);
+    setBusy("login");
+    setAuthStatus("");
+    const credentials = {
+      email: String(form.get("email")).trim(),
+      password: String(form.get("password")),
+    };
+    if (createAccount) {
+      const { error } = await supabase.auth.signUp({
+        ...credentials,
+        options: { emailRedirectTo: new URL("/admin", window.location.origin).href },
+      });
+      setAuthStatus(error
+        ? `Không gửi được email xác minh. ${error.message}`
+        : "Hãy xác minh email rồi quay lại trang này để đăng nhập. Quyền quản trị chỉ áp dụng cho email đã được cấp quyền.");
+    } else {
+      const { error } = await supabase.auth.signInWithPassword(credentials);
+      if (error) setAuthStatus("Không đăng nhập được. Kiểm tra email, mật khẩu và bước xác minh email.");
+    }
+    setBusy("");
+  }
+
+  async function signOut() {
+    if (!supabase) return;
+    const { error } = await supabase.auth.signOut({ scope: "local" });
+    if (error) {
+      setAuthStatus("Không đăng xuất được. Vui lòng thử lại.");
       return;
     }
-    setAuthError("Mã đăng nhập không đúng.");
-  }
-
-  function handleRetry() {
-    setAccessCode("");
-    setAuthError("");
-    setUnlocked(false);
+    setAuthorized(false);
+    setAuthStatus("");
     setLoading(true);
+    setLoadFailed(false);
+    setSession(null);
   }
 
-  async function handleSaveAll() {
-    setSaving(true);
-    setMessage("Đang lưu dữ liệu...");
+  async function saveProfile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const client = supabase;
+    if (!client) return;
+    const element = event.currentTarget;
+    const fields = new FormData(element);
+    const next = { ...profile };
+    const assets = client.storage.from("portfolio-assets");
+    const staged: string[] = [];
+    setBusy("profile");
+    setProfileStatus("Đang lưu hồ sơ…");
 
     try {
-      let avatarUrl = profile.avatar_url;
-      let backgroundUrl = profile.background_url;
-
-      if (avatarFile) {
-        avatarUrl = await uploadAsset(avatarFile, `profile/avatar.${avatarFile.name.split(".").pop() || "png"}`);
+      for (const [field, folder] of [["avatar_url", "profile"], ["background_url", "backgrounds"]] as const) {
+        const file = fields.get(field);
+        if (!(file instanceof File) || !file.size) continue;
+        const extension = imageTypes[file.type];
+        if (!extension || file.size > 8 * 1024 * 1024) throw new Error("Chọn ảnh JPG, PNG, WebP hoặc AVIF tối đa 8 MB.");
+        const path = `${folder}/${crypto.randomUUID()}.${extension}`;
+        const { error } = await assets.upload(path, file, { contentType: file.type });
+        if (error) throw error;
+        staged.push(path);
+        next[field] = assets.getPublicUrl(path).data.publicUrl;
       }
-      if (backgroundFile) {
-        backgroundUrl = await uploadAsset(backgroundFile, `backgrounds/background.${backgroundFile.name.split(".").pop() || "png"}`);
-      }
-
-      const { error: profileError } = await supabase.from("profiles").upsert({
-        id: profile.id,
-        full_name: profile.full_name,
-        student_id: profile.student_id,
-        class_name: profile.class_name,
-        course_name: profile.course_name,
-        intro_text: profile.intro_text,
-        avatar_url: avatarUrl,
-        background_url: backgroundUrl,
-      }, { onConflict: "id" });
-
-      if (profileError) throw profileError;
-
-      const preparedAssignments = await Promise.all(
-        assignments.map(async (item) => {
-          const selectedFile = assignmentFiles[item.week_number];
-          let pdfUrl = item.pdf_url;
-          if (selectedFile) {
-            pdfUrl = await uploadAsset(selectedFile, `assignments/week-${item.week_number}.pdf`);
-          }
-          return {
-            week_number: item.week_number,
-            title: item.title,
-            description: item.description,
-            pdf_url: pdfUrl,
-          };
-        }),
-      );
-
-      const { error: assignmentError } = await supabase.from("assignments").upsert(preparedAssignments, {
-        onConflict: "week_number",
-      });
-
-      if (assignmentError) throw assignmentError;
-
-      setProfile({ ...profile, avatar_url: avatarUrl, background_url: backgroundUrl });
-      setAssignments(preparedAssignments);
-      setAvatarFile(null);
-      setBackgroundFile(null);
-      setAssignmentFiles({});
-      setMessage("Đã cập nhật thành công toàn bộ dữ liệu.");
+      const payload = {
+        full_name: next.full_name,
+        student_id: next.student_id,
+        class_name: next.class_name,
+        course_name: next.course_name,
+        intro_text: next.intro_text,
+        avatar_url: next.avatar_url,
+        background_url: next.background_url,
+      };
+      const { data, error } = await client.from("profiles").update(payload).eq("id", "main")
+        .eq("updated_at", savedProfile.updated_at ?? "").select().maybeSingle();
+      if (error) throw error;
+      if (!data) throw new Error("Hồ sơ đã thay đổi. Hãy tải lại trang trước khi lưu.");
+      setProfile(data);
+      setSavedProfile(data);
+      element.querySelectorAll<HTMLInputElement>('input[type="file"]').forEach((input) => { input.value = ""; });
+      setProfileStatus("Đã lưu hồ sơ.");
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Không thể lưu dữ liệu");
+      if (staged.length) {
+        const { data: current } = await client.from("profiles").select("avatar_url,background_url").eq("id", "main").maybeSingle();
+        if (current) {
+          const unused = staged.filter((path) => ![current.avatar_url, current.background_url].includes(assets.getPublicUrl(path).data.publicUrl));
+          if (unused.length) await assets.remove(unused);
+        }
+      }
+      setProfileStatus(`Không lưu được hồ sơ. ${errorMessage(error)}`);
     } finally {
-      setSaving(false);
+      setBusy("");
+    }
+  }
+
+  async function saveAssignments(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!supabase) return;
+    setBusy("assignments");
+    setAssignmentStatus("Đang lưu danh mục…");
+    const { error } = await supabase.from("assignments").upsert(assignments.map(({ week_number, title, description }) => ({
+      week_number, title, description,
+    })), { onConflict: "week_number" });
+    setAssignmentStatus(error ? `Không lưu được danh mục. ${error.message}` : "Đã lưu danh mục bài tập.");
+    setBusy("");
+  }
+
+  async function uploadDocument(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const client = supabase;
+    if (!client) return;
+    const element = event.currentTarget;
+    const fields = new FormData(element);
+    const file = fields.get("pdf");
+    const title = String(fields.get("title")).trim();
+    if (!(file instanceof File) || file.type !== "application/pdf" || !file.size || file.size > 20 * 1024 * 1024 || !title) {
+      setDocumentStatus({ id: "", message: "Nhập tên tài liệu và chọn tệp PDF tối đa 20 MB." });
+      return;
+    }
+
+    setBusy("document");
+    setDocumentStatus({ id: "", message: "Đang tải tài liệu lên…" });
+    const path = `${crypto.randomUUID()}.pdf`;
+    const bucket = client.storage.from(documentBucket);
+
+    try {
+      if (await file.slice(0, 5).text() !== "%PDF-") throw new Error("Tệp đã chọn không phải PDF hợp lệ.");
+      const { error: uploadError } = await bucket.upload(path, file, { contentType: "application/pdf" });
+      if (uploadError) throw uploadError;
+      const week = String(fields.get("week"));
+      const { data, error } = await client.from("portfolio_documents").insert({
+        title,
+        description: String(fields.get("description")).trim(),
+        storage_path: path,
+        week_number: week ? Number(week) : null,
+        published: fields.has("published"),
+      }).select().single();
+      if (error) {
+        await bucket.remove([path]);
+        throw error;
+      }
+      setDocuments((current) => [data, ...current]);
+      element.reset();
+      setDocumentStatus({ id: "", message: data.published ? "Đã tải và công bố PDF." : "Đã lưu PDF ở chế độ riêng tư." });
+    } catch (error) {
+      setDocumentStatus({ id: "", message: `Không tải được tài liệu. ${errorMessage(error)}` });
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function changeVisibility(item: PortfolioDocument) {
+    if (!supabase) return;
+    setBusy(item.id);
+    setDocumentStatus({ id: item.id, message: "Đang cập nhật…" });
+    const { data, error } = await supabase.from("portfolio_documents").update({ published: !item.published })
+      .eq("id", item.id).select().single();
+    if (data) setDocuments((current) => current.map((row) => row.id === item.id ? data : row));
+    setDocumentStatus({
+      id: item.id,
+      message: error ? "Không cập nhật được quyền xem." : data.published ? "Đã công bố PDF." : "Đã chuyển PDF về chế độ riêng tư.",
+    });
+    setBusy("");
+  }
+
+  async function previewDocument(item: PortfolioDocument) {
+    if (!supabase) return;
+    const tab = window.open("about:blank", "_blank");
+    if (tab) tab.opener = null;
+    const { data, error } = await supabase.storage.from(documentBucket).createSignedUrl(item.storage_path, 300);
+    if (tab && data) tab.location.replace(data.signedUrl);
+    else {
+      tab?.close();
+      setDocumentStatus({ id: item.id, message: error ? "Không mở được PDF." : "Hãy cho phép mở tab mới để xem PDF." });
     }
   }
 
   return (
-    <>
-      <Navbar />
-      {!unlocked ? (
-        <main className="flex min-h-screen items-center justify-center px-4 pb-12 pt-24 bg-slate-50/50">
-          <section className="w-full max-w-md rounded-[2rem] border border-slate-200 bg-white/95 p-6 shadow-glass backdrop-blur-xl sm:p-8 transform transition-transform duration-500 scale-100">
-            <div className="flex items-center gap-3">
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3 text-slate-900">
-                <LockKeyhole className="h-6 w-6" />
-              </div>
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-[0.28em] text-slate-500">Admin access</p>
-                <h1 className="mt-1 text-2xl font-black tracking-tight text-slate-950">Đăng nhập Quản trị</h1>
-              </div>
-            </div>
-
-            <p className="mt-4 text-sm leading-6 text-slate-600">
-              Nhập mã định danh hệ thống <span className="font-semibold text-slate-900">@portfolio-uet</span> để tiếp tục cấu hình dữ liệu đám mây.
-            </p>
-
-            <form className="mt-6 space-y-4" onSubmit={handleUnlock}>
-              <label className="block">
-                <span className="mb-2 block text-xs font-semibold uppercase tracking-[0.24em] text-slate-500">Mã bảo mật</span>
-                <input
-                  autoFocus
-                  value={accessCode}
-                  onChange={(event) => setAccessCode(event.target.value)}
-                  type="password"
-                  placeholder="Nhập mã xác thực..."
-                  className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-900 outline-none ring-0 focus:border-sky-400 transition-all"
-                />
-              </label>
-
-              {authError && (
-                <p className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 animate-[shake_0.3s_ease-in-out]">{authError}</p>
-              )}
-
-              <div className="flex gap-3 pt-2">
-                <button type="submit" className="inline-flex items-center gap-2 rounded-2xl bg-slate-950 px-5 py-3 text-sm font-semibold text-white transition-all hover:-translate-y-0.5 shadow-md">
-                  <LockKeyhole className="h-4 w-4" />
-                  Xác thực
-                </button>
-                <button type="button" onClick={handleRetry} className="inline-flex items-center gap-2 rounded-2xl border border-slate-300 bg-white px-5 py-3 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50">
-                  <RotateCcw className="h-4 w-4" />
-                  Xóa nhập lại
-                </button>
-              </div>
-            </form>
-          </section>
-        </main>
-      ) : (
-        <main className="fixed inset-0 h-screen w-screen px-4 pb-16 pt-24 sm:pt-28 bg-slate-50/50 overflow-y-auto z-0">
-          <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-            <section className="rounded-[2rem] border border-slate-200 bg-white/90 p-6 shadow-glass backdrop-blur-xl sm:p-8">
-              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-5">
-                <div>
-                  <p className="text-xs font-semibold uppercase tracking-[0.28em] text-slate-500">Hệ thống quản trị dữ liệu</p>
-                  <h1 className="mt-1 text-3xl font-black tracking-tight text-slate-950">Đồng bộ Kho lưu trữ đám mây Supabase</h1>
-                </div>
-                <div className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-medium text-slate-600">
-                  <Sparkles className="h-4 w-4 text-sky-600 animate-spin" style={{ animationDuration: '3s' }} />
-                  {loading ? "Đang xử lý cổng..." : "Hệ thống trực tuyến"}
-                </div>
-              </div>
-
-              <p className="mt-4 text-sm font-medium text-sky-700 bg-sky-50/60 rounded-xl px-4 py-2.5 border border-sky-100">{message}</p>
-
-              <div className="mt-6 grid gap-6 xl:grid-cols-[0.95fr_1.05fr]">
-                <div className="rounded-[1.75rem] border border-slate-200 bg-slate-50/50 p-5 space-y-4">
-                  <div className="flex items-center gap-2 text-slate-950 border-b border-slate-200 pb-3">
-                    <ImageIcon className="h-5 w-5 text-sky-600" />
-                    <h2 className="text-lg font-bold">Cấu hình thông tin thực thể</h2>
-                  </div>
-
-                  <div className="space-y-4">
-                    <Field label="Họ và tên">
-                      <input value={profile.full_name} onChange={(event) => setProfile({ ...profile, full_name: event.target.value })} className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none focus:border-sky-400" />
-                    </Field>
-                    <Field label="Mã số sinh viên">
-                      <input value={profile.student_id} onChange={(event) => setProfile({ ...profile, student_id: event.target.value })} className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none focus:border-sky-400" />
-                    </Field>
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <Field label="Lớp hành chính">
-                        <input value={profile.class_name} onChange={(event) => setProfile({ ...profile, class_name: event.target.value })} className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none focus:border-sky-400" />
-                      </Field>
-                      <Field label="Học phần">
-                        <input value={profile.course_name} onChange={(event) => setProfile({ ...profile, course_name: event.target.value })} className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none focus:border-sky-400" />
-                      </Field>
-                    </div>
-                    <Field label="Mục tiêu Portfolio (Giới thiệu ngắn)">
-                      <textarea rows={4} value={profile.intro_text} onChange={(event) => setProfile({ ...profile, intro_text: event.target.value })} className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none focus:border-sky-400" />
-                    </Field>
-
-                    <div className="grid gap-4 sm:grid-cols-2 pt-2">
-                      <Field label="Ảnh chân dung dọc">
-                        <input type="file" accept="image/*" onChange={(event) => setAvatarFile(event.target.files?.[0] ?? null)} className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-xl file:border-0 file:bg-slate-950 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-white hover:file:bg-slate-800" />
-                      </Field>
-                      <Field label="Ảnh nền tùy chọn">
-                        <input type="file" accept="image/*" onChange={(event) => setBackgroundFile(event.target.files?.[0] ?? null)} className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-xl file:border-0 file:bg-slate-950 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-white hover:file:bg-slate-800" />
-                      </Field>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="rounded-[1.75rem] border border-slate-200 bg-slate-50/50 p-5 space-y-4">
-                  <div className="flex items-center gap-2 text-slate-950 border-b border-slate-200 pb-3">
-                    <FileDown className="h-5 w-5 text-emerald-600" />
-                    <h2 className="text-lg font-bold">Danh sách tập tin báo cáo (7 Tuần)</h2>
-                  </div>
-
-                  <div className="space-y-4 max-h-[580px] overflow-y-auto pr-1">
-                    {assignments.map((item, index) => (
-                      <div key={item.week_number} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3 transition-all hover:border-slate-300">
-                        <div className="flex items-center justify-between">
-                          <h3 className="text-sm font-bold text-slate-950">Tuần số {item.week_number}</h3>
-                          <span className="text-xs font-mono font-bold text-slate-400">ID_WK_0{item.week_number}</span>
-                        </div>
-                        <input value={item.title} onChange={(event) => setAssignments((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, title: event.target.value } : row))} placeholder="Tiêu đề báo cáo tuần..." className="w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm outline-none focus:border-sky-400" />
-                        <textarea rows={2} value={item.description} onChange={(event) => setAssignments((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, description: event.target.value } : row))} placeholder="Tóm tắt nội dung cốt lõi..." className="w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm outline-none focus:border-sky-400" />
-                        
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 mt-2">
-                          <input type="file" accept="application/pdf" onChange={(event) => setAssignmentFiles((current) => ({ ...current, [item.week_number]: event.target.files?.[0] ?? null }))} className="block text-xs text-slate-500 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-slate-700 hover:file:bg-slate-200" />
-                          {item.pdf_url && (
-                            <a href={item.pdf_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs font-bold text-sky-700 hover:text-sky-900 transition-colors">
-                              <ArrowUpRight className="h-3 w-3" />
-                              Xem PDF hiện tại
-                            </a>
-                          )}
-                        </div>
-                        {assignmentFiles[item.week_number] && (
-                          <p className="text-[11px] font-medium text-emerald-700 bg-emerald-50 px-2 py-1 rounded-md inline-block">
-                            Tệp mới chuẩn bị nạp: {assignmentFiles[item.week_number]?.name}
-                          </p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-slate-100 pt-5">
-                <button onClick={handleSaveAll} disabled={saving || loading} className="inline-flex items-center gap-2 rounded-2xl bg-slate-950 px-6 py-3.5 text-sm font-semibold text-white transition-all hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-50 shadow-lg shadow-slate-950/10">
-                  <Save className="h-4 w-4" />
-                  {saving ? "Đang đồng bộ..." : "Ghi nhận thay đổi lên Cloud"}
-                </button>
-                <p className="text-xs text-slate-400 font-medium">
-                  Hệ thống ghi nhận vào bucket công khai <span className="font-mono font-bold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">portfolio-assets</span>.
-                </p>
-              </div>
-            </section>
+    <main id="noi-dung" className="container page-content">
+      <div className="page-heading">
+        <p className="eyebrow">Portfolio USSH</p>
+        <h1>Quản trị</h1>
+        <p>Cập nhật hồ sơ, bài tập và quyền xem tài liệu.</p>
+      </div>
+      {!supabase ? <p className="notice">Kho lưu trữ hiện chưa được kết nối.</p> : session === undefined
+        ? <p className="notice" role="status">Đang kiểm tra phiên đăng nhập…</p> : !session ? (
+        <form className="paper-card admin-card login-card" onSubmit={signIn}>
+          <h2>{createAccount ? "Thiết lập tài khoản" : "Đăng nhập quản trị"}</h2>
+          <label>Email<input name="email" type="email" autoComplete="email" required /></label>
+          <label>Mật khẩu<input name="password" type="password" autoComplete={createAccount ? "new-password" : "current-password"} minLength={createAccount ? 8 : undefined} required /></label>
+          <div className="admin-actions">
+            <button type="submit" className="button button-primary" disabled={Boolean(busy)}>{createAccount ? "Gửi email xác minh" : "Đăng nhập"}</button>
+            <button type="button" className="button button-outline" disabled={Boolean(busy)} onClick={() => {
+              setAuthStatus("");
+              setCreateAccount(!createAccount);
+            }}>{createAccount ? "Quay lại đăng nhập" : "Thiết lập lần đầu"}</button>
           </div>
-        </main>
+          {authStatus && <p className="notice" role="status">{authStatus}</p>}
+        </form>
+      ) : (
+        <>
+          <div className="admin-toolbar">
+            <span>{session.user.email}</span>
+            <button className="button button-outline" onClick={signOut} disabled={Boolean(busy)}>Đăng xuất <LogOut size={16} /></button>
+          </div>
+          {authStatus && <p className="notice" role="status">{authStatus}</p>}
+          {authorized && (loading || loadFailed) && (
+            <p className="notice" role="status">{loadFailed ? "Không tải được dữ liệu quản trị. Vui lòng tải lại trang." : "Đang tải dữ liệu quản trị…"}</p>
+          )}
+          {authorized && !loading && !loadFailed && (
+            <div className="admin-grid">
+              <form className="paper-card admin-card" onSubmit={uploadDocument}>
+                <h2>Tải tài liệu PDF</h2>
+                <label>Tên tài liệu<input name="title" maxLength={160} required /></label>
+                <label>Mục lưu<select name="week" defaultValue="">
+                  <option value="">Tài liệu bổ sung</option>
+                  {weeks.map((week) => <option key={week} value={week}>{weekLabel(week)}</option>)}
+                </select></label>
+                <label>Mô tả<textarea name="description" rows={3} maxLength={2000} /></label>
+                <label>Tệp PDF (tối đa 20 MB)<input name="pdf" type="file" accept="application/pdf,.pdf" required /></label>
+                <label className="checkbox"><input type="checkbox" name="published" /> Công bố cho mọi người có đường dẫn portfolio</label>
+                <button type="submit" className="button button-primary" disabled={Boolean(busy)}>Tải lên <Upload size={16} /></button>
+                {!documentStatus.id && documentStatus.message && <p className="notice" role="status">{documentStatus.message}</p>}
+              </form>
+              <section className="paper-card admin-card">
+                <h2>PDF đã tải</h2>
+                {documents.length === 0 && <p className="empty-state">Chưa có tài liệu tải lên từ mục này.</p>}
+                {documents.map((item) => (
+                  <div className="admin-document" key={item.id}>
+                    <p><strong>{item.title}</strong></p>
+                    <p className="description">{item.week_number ? weekLabel(item.week_number) : "Bổ sung"} · {item.published ? "Đã công bố" : "Riêng tư"}</p>
+                    <div className="admin-actions">
+                      <button type="button" className="button button-outline" onClick={() => previewDocument(item)}>Xem PDF <ArrowUpRight size={15} /></button>
+                      <button type="button" className="button button-outline" onClick={() => changeVisibility(item)} disabled={Boolean(busy)}>
+                        {item.published ? "Chuyển về riêng tư" : "Công bố"}
+                      </button>
+                    </div>
+                    {documentStatus.id === item.id && <p className="notice" role="status">{documentStatus.message}</p>}
+                  </div>
+                ))}
+              </section>
+              <form className="paper-card admin-card" onSubmit={saveProfile}>
+                <h2>Hồ sơ sinh viên</h2>
+                {profileFields.map(([key, label]) => (
+                  <label key={key}>{label}<input value={profile[key]} onChange={(event) => setProfile({ ...profile, [key]: event.target.value })} /></label>
+                ))}
+                <label>Giới thiệu<textarea value={profile.intro_text} rows={4} onChange={(event) => setProfile({ ...profile, intro_text: event.target.value })} /></label>
+                <label>Ảnh chân dung<input name="avatar_url" type="file" accept="image/png,image/jpeg,image/webp,image/avif" /></label>
+                <label>Ảnh nền<input name="background_url" type="file" accept="image/png,image/jpeg,image/webp,image/avif" /></label>
+                <button className="button button-primary" disabled={Boolean(busy)}>Lưu hồ sơ</button>
+                {profileStatus && <p className="notice" role="status">{profileStatus}</p>}
+              </form>
+              <form className="paper-card admin-card" onSubmit={saveAssignments}>
+                <h2>Danh mục bài tập</h2>
+                {assignments.map((item, index) => (
+                  <details key={item.week_number}>
+                    <summary>{weekLabel(item.week_number)}</summary>
+                    <label>Tiêu đề<input value={item.title} onChange={(event) => setAssignments((current) => current.map((row, i) => i === index ? { ...row, title: event.target.value } : row))} /></label>
+                    <label>Mô tả<textarea value={item.description} rows={2} onChange={(event) => setAssignments((current) => current.map((row, i) => i === index ? { ...row, description: event.target.value } : row))} /></label>
+                    {webUrl(item.pdf_url) && <a href={webUrl(item.pdf_url)!} target="_blank" rel="noreferrer">Xem PDF hiện có</a>}
+                  </details>
+                ))}
+                <button className="button button-primary" disabled={Boolean(busy)}>Lưu danh mục</button>
+                {assignmentStatus && <p className="notice" role="status">{assignmentStatus}</p>}
+              </form>
+            </div>
+          )}
+        </>
       )}
-    </>
-  );
-}
-
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="block">
-      <span className="mb-1.5 block text-xs font-bold uppercase tracking-[0.2em] text-slate-400">{label}</span>
-      {children}
-    </label>
+    </main>
   );
 }

@@ -1,36 +1,21 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Portfolio USSH
 
-## Getting Started
+Portfolio học tập cá nhân xây dựng bằng Next.js và Supabase. Giảng viên xem bài tập theo tuần, báo cáo tổng kết và tài liệu bổ sung tại `/baituong`.
 
-First, run the development server:
+## Chạy cục bộ
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+Đặt `NEXT_PUBLIC_SUPABASE_URL` và `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` trong `.env.local`. Website cũng nhận khóa cũ qua `NEXT_PUBLIC_SUPABASE_ANON_KEY`. Sau đó chạy `npm ci` và `npm run dev`. Dùng các biến tương ứng trên Vercel.
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Lưu tài liệu và quản trị
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+1. Áp dụng `supabase-schema.sql` bằng SQL Editor của dự án Supabase. Script giữ lại hồ sơ, bài tập và đường dẫn PDF cũ.
+2. Cấp quyền cho đúng email quản trị bằng SQL Editor:
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+   ```sql
+   insert into portfolio_private.admins (email)
+   values (lower('your-verified-email@example.com'))
+   on conflict (email) do nothing;
+   ```
 
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+3. Thêm URL `/admin` của website vào Authentication → URL Configuration trong Supabase. Người quản trị chọn **Thiết lập lần đầu** tại `/admin` và xác minh email. Nếu dự án giới hạn gửi email, có thể tạo tài khoản trong Authentication → Users.
+4. Đăng nhập tại `/admin`. Mục **Tải tài liệu PDF** nhận PDF tối đa 20 MB, xếp theo tuần, tổng kết hoặc tài liệu bổ sung. PDF mới mặc định riêng tư. Chọn **Công bố** để người có đường dẫn portfolio xem mà không cần đăng nhập. Khi chuyển PDF về riêng tư, các liên kết tạm đã cấp còn hiệu lực tối đa 5 phút. Các PDF cũ giữ nguyên quyền xem đã có.
