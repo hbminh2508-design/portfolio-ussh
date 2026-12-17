@@ -69,7 +69,7 @@ export default function AdminPage() {
       if (!alive) return;
       if (!permission.data || permission.error) {
         setAuthorized(false);
-        setAuthStatus(permission.error ? "Không kiểm tra được quyền quản trị." : "Tài khoản này chưa có quyền quản trị.");
+        setAuthStatus(permission.error ? "Không kiểm tra được quyền chỉnh sửa." : "Tài khoản này chưa có quyền chỉnh sửa.");
         return;
       }
       setAuthorized(true);
@@ -113,7 +113,7 @@ export default function AdminPage() {
       });
       setAuthStatus(error
         ? `Không gửi được email xác minh. ${error.message}`
-        : "Hãy xác minh email rồi quay lại trang này để đăng nhập. Quyền quản trị chỉ áp dụng cho email đã được cấp quyền.");
+        : "Hãy xác minh email rồi quay lại trang này để đăng nhập. Quyền chỉnh sửa chỉ áp dụng cho email đã được cấp quyền.");
     } else {
       const { error } = await supabase.auth.signInWithPassword(credentials);
       if (error) setAuthStatus("Không đăng nhập được. Kiểm tra email, mật khẩu và bước xác minh email.");
@@ -276,13 +276,13 @@ export default function AdminPage() {
     <main id="noi-dung" className="container page-content">
       <div className="page-heading">
         <p className="eyebrow">Portfolio USSH</p>
-        <h1>Quản trị</h1>
+        <h1>Chỉnh sửa hồ sơ</h1>
         <p>Cập nhật hồ sơ, bài tập và quyền xem tài liệu.</p>
       </div>
       {!supabase ? <p className="notice">Kho lưu trữ hiện chưa được kết nối.</p> : session === undefined
         ? <p className="notice" role="status">Đang kiểm tra phiên đăng nhập…</p> : !session ? (
         <form className="paper-card admin-card login-card" onSubmit={signIn}>
-          <h2>{createAccount ? "Thiết lập tài khoản" : "Đăng nhập quản trị"}</h2>
+          <h2>{createAccount ? "Thiết lập tài khoản" : "Đăng nhập để chỉnh sửa"}</h2>
           <label>Email<input name="email" type="email" autoComplete="email" required /></label>
           <label>Mật khẩu<input name="password" type="password" autoComplete={createAccount ? "new-password" : "current-password"} minLength={createAccount ? 8 : undefined} required /></label>
           <div className="admin-actions">
@@ -302,7 +302,7 @@ export default function AdminPage() {
           </div>
           {authStatus && <p className="notice" role="status">{authStatus}</p>}
           {authorized && (loading || loadFailed) && (
-            <p className="notice" role="status">{loadFailed ? "Không tải được dữ liệu quản trị. Vui lòng tải lại trang." : "Đang tải dữ liệu quản trị…"}</p>
+            <p className="notice" role="status">{loadFailed ? "Không tải được dữ liệu hồ sơ. Vui lòng tải lại trang." : "Đang tải dữ liệu hồ sơ…"}</p>
           )}
           {authorized && !loading && !loadFailed && (
             <div className="admin-grid">

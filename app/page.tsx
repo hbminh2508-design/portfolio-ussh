@@ -1,6 +1,6 @@
 import Image from "next/image";
 import Link from "next/link";
-import { ArrowDown, ArrowUpRight, BookOpen, Files, ScrollText } from "lucide-react";
+import { ArrowRight, ArrowUpRight, BookOpen } from "lucide-react";
 import { defaultProfile, type Profile, webUrl } from "@/lib/portfolio";
 import { supabase } from "@/lib/supabase";
 
@@ -13,7 +13,7 @@ export default async function HomePage() {
   const background = webUrl(profile.background_url);
 
   return (
-    <main id="noi-dung">
+    <main id="noi-dung" className="home-page">
       <section className="hero">
         <div className="container hero-inner">
           <div className="hero-copy">
@@ -22,7 +22,7 @@ export default async function HomePage() {
             <p className="school-name">Trường Đại học Khoa học Xã hội<br className="desktop-break" /> và Nhân văn</p>
             <div className="hero-actions">
               <Link className="button button-gold" href="/baituong">Xem tài liệu <ArrowUpRight size={17} /></Link>
-              <a className="hero-link" href="#ho-so">Hồ sơ sinh viên <ArrowDown size={15} /></a>
+              <Link className="hero-link" href="/tongket">Tổng kết <ArrowRight size={15} /></Link>
             </div>
           </div>
           <div className="hero-seal" aria-hidden="true">
@@ -50,15 +50,6 @@ export default async function HomePage() {
             {profile.student_id && <div><dt>Mã sinh viên</dt><dd>{profile.student_id}</dd></div>}
             {profile.class_name && <div><dt>Lớp</dt><dd>{profile.class_name}</dd></div>}
           </dl>
-        </section>
-
-        <section className="home-links" aria-label="Nội dung học tập">
-          <Link href="/baituong" className="section-link">
-            <Files aria-hidden="true" /><span><strong>Kho tài liệu</strong><small>Bài tập theo tuần và các PDF đã công bố</small></span><ArrowUpRight size={20} aria-hidden="true" />
-          </Link>
-          <Link href="/tongket" className="section-link">
-            <ScrollText aria-hidden="true" /><span><strong>Tổng kết học phần</strong><small>Nhìn lại quá trình học và các kỹ năng đã rèn luyện</small></span><ArrowUpRight size={20} aria-hidden="true" />
-          </Link>
         </section>
       </div>
     </main>
